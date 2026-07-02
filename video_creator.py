@@ -1,0 +1,202 @@
+"""Create vertical YouTube Shorts video with TTS and text slides."""
+
+from __future__ import annotations
+
+import asyncio
+import textwrap
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from moviepy import AudioFileClip, ImageClip, concatenate_videoclips
+
+from config import AUDIO_DIR, FPS, VIDEO_HEIGHT, VIDEO_WIDTH, VIDEOS_DIR, VOICE
+from script_generator import VideoScript
+
+
+GRADIENTS = [
+    ((15, 32, 80), (45, 120, 200)),
+    ((20, 20, 40), (120, 40, 160)),
+    ((10, 50, 40), (30, 160, 120)),
+    ((60, 20, 20), (200, 80, 40)),
+    ((25, 25, 35), (80, 80, 120)),
+]
+
+
+def _get_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf" if bold else "C:/Windows/Fonts/segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+        if bold
+        else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def _gradient_background(index: int) -> Image.Image:
+    top, bottom = GRADIENTS[index % len(GRADIENTS)]
+    img = Image.new("RGB", (VIDEO_WIDTH, VIDEO_HEIGHT), top)
+    draw = ImageDraw.Draw(img)
+    for y in range(VIDEO_HEIGHT):
+        ratio = y / VIDEO_HEIGHT
+        color = tuple(int(top[i] + (bottom[i] - top[i]) * ratio) for i in range(3))
+        draw.line([(0, y), (VIDEO_WIDTH, y)], fill=color)
+    return img
+
+
+def _wrap_text(text: str, width: int = 22) -> str:
+    return "\n".join(textwrap.wrap(text, width=width))
+
+
+def _render_slide(text: str, subtitle: str, slide_index: int, total: int) -> np.ndarray:
+    img = _gradient_background(slide_index)
+    draw = ImageDraw.Draw(img)
+
+    title_font = _get_font(72, bold=True)
+    sub_font = _get_font(36)
+    badge_font = _get_font(28, bold=True)
+
+    wrapped = _wrap_text(text, width=18)
+    bbox = draw.multiline_textbbox((0, 0), wrapped, font=title_font, spacing=12, align="center")
+    text_w = bbox[2] - bbox[0]
+    text_h = bbox[3] - bbox[1]
+    x = (VIDEO_WIDTH - text_w) // 2
+    y = (VIDEO_HEIGHT - text_h) // 2 - 80
+
+    draw.multiline_text(
+        (x, y),
+        wrapped,
+        font=title_font,
+        fill=(255, 255, 255),
+        spacing=12,
+        align="center",
+        stroke_width=3,
+        stroke_fill=(0, 0, 0),
+    )
+
+    sub_wrapped = _wrap_text(subtitle, width=28)
+    sub_bbox = draw.multiline_textbbox((0, 0), sub_wrapped, font=sub_font, spacing=8, align="center")
+    sub_w = sub_bbox[2] - sub_bbox[0]
+    draw.multiline_text(
+        ((VIDEO_WIDTH - sub_w) // 2, y + text_h + 40),
+        sub_wrapped,
+        font=sub_font,
+        fill=(220, 230, 255),
+        spacing=8,
+        align="center",
+    )
+
+    badge = f"USA JOB TREND  {slide_index + 1}/{total}"
+    badge_bbox = draw.textbbox((0, 0), badge, font=badge_font)
+    badge_w = badge_bbox[2] - badge_bbox[0] + 40
+    badge_h = badge_bbox[3] - badge_bbox[1] + 20
+    draw.rounded_rectangle(
+        [(60, 80), (60 + badge_w, 80 + badge_h)],
+        radius=20,
+        fill=(255, 255, 255, 180),
+    )
+    draw.text((80, 90), badge, font=badge_font, fill=(20, 30, 60))
+
+    draw.text((60, VIDEO_HEIGHT - 100), "Google Trends • USA", font=sub_font, fill=(200, 210, 230))
+
+    return np.array(img)
+
+
+async def _generate_tts_edge(text: str, output_path: Path) -> None:
+    import edge_tts
+
+    communicate = edge_tts.Communicate(text, VOICE)
+    await communicate.save(str(output_path))
+
+
+def _generate_tts_offline(text: str, output_path: Path) -> None:
+    import pyttsx3
+
+    engine = pyttsx3.init()
+    voices = engine.getProperty("voices")
+    for voice in voices:
+        if "english" in voice.name.lower() or "zira" in voice.name.lower():
+            engine.setProperty("voice", voice.id)
+            break
+    engine.setProperty("rate", 165)
+    engine.save_to_file(text, str(output_path))
+    engine.runAndWait()
+
+
+async def _generate_tts(text: str, output_path: Path) -> Path:
+    mp3_path = output_path.with_suffix(".mp3")
+    try:
+        await _generate_tts_edge(text, mp3_path)
+        if mp3_path.exists() and mp3_path.stat().st_size > 0:
+            return mp3_path
+    except Exception as exc:
+        print(f"  Edge TTS failed ({exc}), using offline voice...")
+
+    _generate_tts_offline(text, output_path)
+    return output_path
+
+
+def _build_slide_clips(script: VideoScript, audio_duration: float) -> list[ImageClip]:
+    all_texts = [script.hook, *script.slides, script.cta]
+    per_slide = max(audio_duration / len(all_texts), 2.5)
+    clips: list[ImageClip] = []
+
+    subtitles = [
+        "Daily USA job trend update",
+        "Google Trends data",
+        "Opportunity is heating up",
+        "Stay ahead of the market",
+        "Smart career move",
+        "Subscribe for more",
+    ]
+
+    for i, text in enumerate(all_texts):
+        subtitle = subtitles[min(i, len(subtitles) - 1)]
+        frame = _render_slide(text, subtitle, i, len(all_texts))
+        clip = ImageClip(frame).with_duration(per_slide)
+        clips.append(clip)
+
+    total = sum(c.duration for c in clips)
+    if total < audio_duration:
+        extra = audio_duration - total
+        clips[-1] = clips[-1].with_duration(clips[-1].duration + extra)
+    elif total > audio_duration:
+        scale = audio_duration / total
+        clips = [c.with_duration(c.duration * scale) for c in clips]
+
+    return clips
+
+
+def create_short_video(script: VideoScript, output_name: str | None = None) -> Path:
+    safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in script.title[:50])
+    audio_path = AUDIO_DIR / f"{safe_name}.wav"
+    video_path = VIDEOS_DIR / (output_name or f"{safe_name}.mp4")
+
+    asyncio.run(_generate_tts(script.full_narration, audio_path))
+
+    audio = AudioFileClip(str(audio_path))
+    slide_clips = _build_slide_clips(script, audio.duration)
+    video = concatenate_videoclips(slide_clips, method="compose")
+    final = video.with_audio(audio)
+
+    final.write_videofile(
+        str(video_path),
+        fps=FPS,
+        codec="libx264",
+        audio_codec="aac",
+        preset="medium",
+        threads=4,
+        logger=None,
+    )
+
+    audio.close()
+    final.close()
+    video.close()
+
+    return video_path

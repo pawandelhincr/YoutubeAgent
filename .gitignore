@@ -1,0 +1,19 @@
+# Output files
+output/
+*.mp4
+*.mp3
+
+# Secrets
+.env
+client_secrets.json
+token.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS
+.DS_Store
+Thumbs.db
