@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -25,8 +27,14 @@ GRADIENTS = [
 
 def _get_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = [
+        # macOS
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf" if bold else "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial Bold.ttf" if bold else "/Library/Fonts/Arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        # Windows
         "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
         "C:/Windows/Fonts/segoeuib.ttf" if bold else "C:/Windows/Fonts/segoeui.ttf",
+        # Linux
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
         if bold
         else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -115,31 +123,75 @@ async def _generate_tts_edge(text: str, output_path: Path) -> None:
     await communicate.save(str(output_path))
 
 
+def _generate_tts_macos_say(text: str, output_path: Path) -> None:
+    aiff_path = output_path.with_suffix(".aiff")
+    subprocess.run(
+        ["say", "-v", "Samantha", "-r", "175", "-o", str(aiff_path), text],
+        check=True,
+    )
+    subprocess.run(
+        ["afconvert", "-f", "WAVE", "-d", "LEI16", str(aiff_path), str(output_path)],
+        check=True,
+    )
+    aiff_path.unlink(missing_ok=True)
+
+
 def _generate_tts_offline(text: str, output_path: Path) -> None:
     import pyttsx3
 
     engine = pyttsx3.init()
     voices = engine.getProperty("voices")
     for voice in voices:
-        if "english" in voice.name.lower() or "zira" in voice.name.lower():
+        name = voice.name.lower()
+        if sys.platform == "darwin":
+            if "samantha" in name or "english" in name or "us" in name:
+                engine.setProperty("voice", voice.id)
+                break
+        elif "english" in name or "zira" in name:
             engine.setProperty("voice", voice.id)
             break
     engine.setProperty("rate", 165)
     engine.save_to_file(text, str(output_path))
     engine.runAndWait()
+    engine.stop()
 
 
-async def _generate_tts(text: str, output_path: Path) -> Path:
-    mp3_path = output_path.with_suffix(".mp3")
+def _is_valid_audio(path: Path) -> bool:
+    return path.exists() and path.stat().st_size > 0
+
+
+async def _generate_tts(text: str, base_path: Path) -> Path:
+    mp3_path = base_path.with_suffix(".mp3")
+    wav_path = base_path.with_suffix(".wav")
+
     try:
         await _generate_tts_edge(text, mp3_path)
-        if mp3_path.exists() and mp3_path.stat().st_size > 0:
+        if _is_valid_audio(mp3_path):
+            print(f"  Audio via Edge TTS: {mp3_path.name}")
             return mp3_path
     except Exception as exc:
-        print(f"  Edge TTS failed ({exc}), using offline voice...")
+        print(f"  Edge TTS failed ({exc})")
 
-    _generate_tts_offline(text, output_path)
-    return output_path
+    if sys.platform == "darwin":
+        try:
+            _generate_tts_macos_say(text, wav_path)
+            if _is_valid_audio(wav_path):
+                print(f"  Audio via macOS say: {wav_path.name}")
+                return wav_path
+        except Exception as exc:
+            print(f"  macOS say failed ({exc})")
+
+    try:
+        _generate_tts_offline(text, wav_path)
+        if _is_valid_audio(wav_path):
+            print(f"  Audio via pyttsx3: {wav_path.name}")
+            return wav_path
+    except Exception as exc:
+        print(f"  pyttsx3 failed ({exc})")
+
+    raise FileNotFoundError(
+        "Audio file generate nahi ho payi. Edge TTS, macOS say, aur pyttsx3 sab fail ho gaye."
+    )
 
 
 def _build_slide_clips(script: VideoScript, audio_duration: float) -> list[ImageClip]:
@@ -175,10 +227,10 @@ def _build_slide_clips(script: VideoScript, audio_duration: float) -> list[Image
 
 def create_short_video(script: VideoScript, output_name: str | None = None) -> Path:
     safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in script.title[:50])
-    audio_path = AUDIO_DIR / f"{safe_name}.wav"
+    audio_base = AUDIO_DIR / safe_name
     video_path = VIDEOS_DIR / (output_name or f"{safe_name}.mp4")
 
-    asyncio.run(_generate_tts(script.full_narration, audio_path))
+    audio_path = asyncio.run(_generate_tts(script.full_narration, audio_base))
 
     audio = AudioFileClip(str(audio_path))
     slide_clips = _build_slide_clips(script, audio.duration)

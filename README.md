@@ -8,6 +8,75 @@ Yeh agent automatically:
 
 ---
 
+## Quick Start (Mac)
+
+### Step 1: Repo clone karo
+
+```bash
+git clone https://github.com/pawandelhincr/YoutubeAgent.git
+cd YoutubeAgent
+```
+
+### Step 2: Python setup
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Agar `python3` nahi hai to pehle install karo:
+
+```bash
+brew install python
+```
+
+### Step 3: Environment file
+
+```bash
+cp .env.example .env
+```
+
+### Step 4: YouTube credentials
+
+`client_secrets.json` isi folder me rakho (Google Cloud se download — neeche Windows section me detail hai).
+
+### Step 5: Agent chalao
+
+```bash
+# Trend + script test
+python agent.py --dry-run
+
+# Video banao, upload nahi
+python agent.py --no-upload
+
+# Full run + YouTube upload
+python agent.py
+```
+
+Ya script se:
+
+```bash
+chmod +x run_agent.sh
+./run_agent.sh --no-upload
+```
+
+### Mac par daily automatic run (cron)
+
+Har din subah 9 baje chalane ke liye:
+
+```bash
+crontab -e
+```
+
+Yeh line add karo (apna path badlo):
+
+```cron
+0 9 * * * cd /Users/YOUR_NAME/YoutubeAgent && .venv/bin/python agent.py >> output/cron.log 2>&1
+```
+
+---
+
 ## Quick Start (Windows)
 
 ### Step 1: Python setup
