@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -21,7 +22,7 @@ def _get_authenticated_service():
     token_path = Path(YOUTUBE_TOKEN)
     secrets_path = Path(YOUTUBE_CLIENT_SECRETS)
 
-    if not secrets_path.exists():
+    if not token_path.exists() and not secrets_path.exists():
         raise FileNotFoundError(
             f"YouTube credentials missing: {secrets_path}\n"
             "Google Cloud Console se OAuth client JSON download karein."
@@ -34,9 +35,14 @@ def _get_authenticated_service():
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
         else:
+            if os.getenv('ALLOW_INTERACTIVE_OAUTH', 'false').lower() != 'true':
+                raise RuntimeError('OAuth token missing or invalid; authorize locally first')
             flow = InstalledAppFlow.from_client_secrets_file(str(secrets_path), SCOPES)
             creds = flow.run_local_server(port=0)
-        token_path.write_text(creds.to_json(), encoding="utf-8")
+        if os.getenv("ALLOW_INTERACTIVE_OAUTH", "false").lower() == "true":
+            fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as handle:
+                handle.write(creds.to_json())
 
     return build("youtube", "v3", credentials=creds)
 
@@ -44,7 +50,7 @@ def _get_authenticated_service():
 def upload_short(
     video_path: Path,
     script: VideoScript,
-    privacy_status: str = "public",
+    privacy_status: str = "private",
 ) -> str:
     youtube = _get_authenticated_service()
 

@@ -26,14 +26,14 @@ def generate_script(trend: JobTrend) -> VideoScript:
     keyword = _clean_keyword(trend.keyword)
     title = f"{keyword} Is Trending in USA Right Now #Shorts"
 
-    hook = f"Breaking: {keyword} is exploding across the USA job market right now."
+    hook = f"Breaking: {keyword} is a USA job search topic."
 
     slides = [
         f"Trend Alert: {keyword}",
         "Why Americans are searching this today",
-        "High demand + growing hiring activity",
+        "Search interest is not a measure of hiring demand",
         "Skills and roles getting the most attention",
-        "Apply early before competition spikes",
+        "Check current vacancies directly with employers",
     ]
 
     if trend.related_queries:

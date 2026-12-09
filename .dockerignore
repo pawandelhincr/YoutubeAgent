@@ -1,0 +1,13 @@
+.git
+.github
+.env
+.env.*
+*.json
+*.pem
+*.key
+output
+.venv
+venv
+__pycache__
+*.mp4
+*.mp3

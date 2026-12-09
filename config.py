@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent
-OUTPUT_DIR = BASE_DIR / "output"
+OUTPUT_DIR = Path(os.getenv("OUTPUT_DIR", str(BASE_DIR / "output")))
 VIDEOS_DIR = OUTPUT_DIR / "videos"
 AUDIO_DIR = OUTPUT_DIR / "audio"
 SCRIPTS_DIR = OUTPUT_DIR / "scripts"
@@ -27,7 +27,7 @@ DEFAULT_TAGS = [
     ).split(",")
     if tag.strip()
 ]
-AUTO_UPLOAD = os.getenv("AUTO_UPLOAD", "true").lower() in {"1", "true", "yes"}
+AUTO_UPLOAD = os.getenv("AUTO_UPLOAD", "false").lower() in {"1", "true", "yes"}
 
 # Shorts format: 9:16 vertical
 VIDEO_WIDTH = 1080
