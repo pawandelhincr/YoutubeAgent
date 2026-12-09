@@ -22,13 +22,14 @@ from trends_fetcher import pick_best_job_trend
 from video_creator import create_short_video
 from youtube_uploader import upload_short
 from facebook_uploader import upload_reel
+from upload_ledger import publish_once
 
 
 def run(
     *,
     dry_run: bool = False,
     no_upload: bool = False,
-    privacy: str = "public",
+    privacy: str = "private",
     facebook_only: bool = False,
 ) -> dict:
     print("=" * 60)
@@ -70,6 +71,9 @@ def run(
         print("\nDry run complete — video render/upload skip.")
         return {"status": "dry_run", "script_path": str(script_path)}
 
+    if trend.source == "fallback" and not no_upload:
+        raise RuntimeError("No verified trend; publishing blocked")
+
     print("\n[3/4] Short video render ho raha hai (1-3 min lag sakte hain)...")
     video_path = create_short_video(script, output_name=f"short_{timestamp}.mp4")
     print(f"  Video ready: {video_path}")
@@ -86,7 +90,7 @@ def run(
     if should_upload:
         print("\n[4/4] YouTube par upload ho raha hai...")
         try:
-            url = upload_short(video_path, script, privacy_status=privacy)
+            url = publish_once("youtube", trend.keyword, lambda: upload_short(video_path, script, privacy_status=privacy))
             print(f"  Uploaded: {url}")
             result["status"] = "uploaded"
             result["youtube_url"] = url
@@ -97,7 +101,7 @@ def run(
 
     if not no_upload and (facebook_only or os.getenv("FACEBOOK_AUTO_UPLOAD", "false").lower() in {"1", "true", "yes"}):
         try:
-            result["facebook"] = upload_reel(video_path, script)
+            result["facebook"] = publish_once("facebook", trend.keyword, lambda: upload_reel(video_path, script))
             print(f"  Facebook publish requested: {result['facebook']['video_id']}")
         except Exception as exc:
             errors.append(f"Facebook upload failed ({type(exc).__name__}); check Page before retrying.")
@@ -115,7 +119,7 @@ def main() -> None:
     parser.add_argument(
         "--privacy",
         choices=["public", "unlisted", "private"],
-        default="public",
+        default="private",
         help="YouTube privacy setting",
     )
     parser.add_argument("--facebook-only", action="store_true", help="Publish to Facebook only")
@@ -133,7 +137,7 @@ def main() -> None:
         print("\nCancelled.")
         sys.exit(130)
     except Exception as exc:
-        print(f"\nError: {exc}", file=sys.stderr)
+        print(f"\nError: {type(exc).__name__}; inspect configuration and logs.", file=sys.stderr)
         sys.exit(2)
 
 
