@@ -6,11 +6,13 @@ import asyncio
 import subprocess
 import sys
 import textwrap
+import tempfile
+import wave
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from moviepy import AudioFileClip, ImageClip, concatenate_videoclips
+import imageio_ffmpeg
 
 from config import AUDIO_DIR, FPS, VIDEO_HEIGHT, VIDEO_WIDTH, VIDEOS_DIR, VOICE
 from script_generator import VideoScript
@@ -194,61 +196,31 @@ async def _generate_tts(text: str, base_path: Path) -> Path:
     )
 
 
-def _build_slide_clips(script: VideoScript, audio_duration: float) -> list[ImageClip]:
-    all_texts = [script.hook, *script.slides, script.cta]
-    per_slide = max(audio_duration / len(all_texts), 2.5)
-    clips: list[ImageClip] = []
-
-    subtitles = [
-        "Daily USA job trend update",
-        "Google Trends data",
-        "Opportunity is heating up",
-        "Stay ahead of the market",
-        "Smart career move",
-        "Subscribe for more",
-    ]
-
-    for i, text in enumerate(all_texts):
-        subtitle = subtitles[min(i, len(subtitles) - 1)]
-        frame = _render_slide(text, subtitle, i, len(all_texts))
-        clip = ImageClip(frame).with_duration(per_slide)
-        clips.append(clip)
-
-    total = sum(c.duration for c in clips)
-    if total < audio_duration:
-        extra = audio_duration - total
-        clips[-1] = clips[-1].with_duration(clips[-1].duration + extra)
-    elif total > audio_duration:
-        scale = audio_duration / total
-        clips = [c.with_duration(c.duration * scale) for c in clips]
-
-    return clips
-
-
 def create_short_video(script: VideoScript, output_name: str | None = None) -> Path:
     safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in script.title[:50])
-    audio_base = AUDIO_DIR / safe_name
     video_path = VIDEOS_DIR / (output_name or f"{safe_name}.mp4")
-
-    audio_path = asyncio.run(_generate_tts(script.full_narration, audio_base))
-
-    audio = AudioFileClip(str(audio_path))
-    slide_clips = _build_slide_clips(script, audio.duration)
-    video = concatenate_videoclips(slide_clips, method="compose")
-    final = video.with_audio(audio)
-
-    final.write_videofile(
-        str(video_path),
-        fps=FPS,
-        codec="libx264",
-        audio_codec="aac",
-        preset="medium",
-        threads=4,
-        logger=None,
-    )
-
-    audio.close()
-    final.close()
-    video.close()
-
+    audio_path = asyncio.run(_generate_tts(script.full_narration, AUDIO_DIR / safe_name))
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    all_texts = [script.hook, *script.slides, script.cta]
+    subtitles = ["Daily USA job trend update", "Google Trends data", "Explore verified vacancies", "Check employer websites", "Career information", "Subscribe for more"]
+    with tempfile.TemporaryDirectory(prefix="agent-render-") as tmp:
+        root = Path(tmp)
+        # Decode once to PCM so duration is derived from actual audio samples.
+        wav = root / "audio.wav"
+        subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(audio_path), "-vn", "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", str(wav)], check=True, timeout=120)
+        with wave.open(str(wav), "rb") as audio:
+            duration = audio.getnframes() / audio.getframerate()
+        if not 0 < duration <= 180:
+            raise ValueError("Audio duration outside supported range")
+        per_slide = duration / len(all_texts)
+        lines = []
+        for i, text in enumerate(all_texts):
+            name = f"slide{i}.png"
+            frame = _render_slide(text, subtitles[min(i, len(subtitles)-1)], i, len(all_texts))
+            Image.fromarray(frame).save(root / name)
+            lines.extend([f"file {name}", f"duration {per_slide:.9f}"])
+        lines.append(f"file slide{len(all_texts)-1}.png")
+        manifest = root / "slides.txt"
+        manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "1", "-i", str(manifest), "-i", str(wav), "-map", "0:v:0", "-map", "1:a:0", "-r", str(FPS), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", "-threads", "2", "-shortest", str(video_path)], check=True, timeout=600)
     return video_path

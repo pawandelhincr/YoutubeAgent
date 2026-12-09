@@ -15,6 +15,7 @@ locals {
     "sts.googleapis.com",
     "cloudresourcemanager.googleapis.com",
     "logging.googleapis.com",
+    "cloudkms.googleapis.com",
     "youtube.googleapis.com"
   ])
 }
@@ -25,11 +26,66 @@ resource "google_project_service" "apis" {
   disable_on_destroy = false
 }
 
+resource "google_kms_key_ring" "registry" {
+  name       = "youtube-agent-registry"
+  location   = var.region
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_kms_crypto_key" "registry" {
+  name            = "artifact-encryption"
+  key_ring        = google_kms_key_ring.registry.id
+  rotation_period = "7776000s"
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "google_project_service_identity" "artifact" {
+  provider = google-beta
+  project  = var.project_id
+  service  = "artifactregistry.googleapis.com"
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_kms_crypto_key_iam_member" "artifact" {
+  crypto_key_id = google_kms_crypto_key.registry.id
+  role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
+  member        = "serviceAccount:${google_project_service_identity.artifact.email}"
+}
+
 resource "google_artifact_registry_repository" "agents" {
   location      = var.region
   repository_id = "agents"
   format        = "DOCKER"
-  depends_on    = [google_project_service.apis]
+  kms_key_name  = google_kms_crypto_key.registry.id
+  depends_on    = [google_kms_crypto_key_iam_member.artifact]
+}
+
+resource "google_storage_bucket" "access_logs" {
+  name                        = "${var.project_id}-youtube-agent-access-logs"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  force_destroy               = false
+  versioning {
+    enabled = true
+  }
+  lifecycle_rule {
+    condition {
+      age = 90
+    }
+    action {
+      type = "Delete"
+    }
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_storage_bucket_iam_member" "log_writer" {
+  bucket = google_storage_bucket.access_logs.name
+  role   = "roles/storage.objectCreator"
+  member = "group:cloud-storage-analytics@google.com"
 }
 
 resource "google_storage_bucket" "ledger" {
@@ -41,7 +97,11 @@ resource "google_storage_bucket" "ledger" {
   versioning {
     enabled = true
   }
-  depends_on = [google_project_service.apis]
+  logging {
+    log_bucket        = google_storage_bucket.access_logs.name
+    log_object_prefix = "ledger"
+  }
+  depends_on = [google_storage_bucket_iam_member.log_writer]
 }
 
 resource "google_service_account" "runtime" {
@@ -118,8 +178,10 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "google.subject"       = "assertion.sub"
     "attribute.repository" = "assertion.repository"
     "attribute.ref"        = "assertion.ref"
+    "attribute.repository_id" = "assertion.repository_id"
+    "attribute.repository_owner_id" = "assertion.repository_owner_id"
   }
-  attribute_condition = "assertion.repository == '${var.github_repository}' && assertion.ref == 'refs/heads/main' && assertion.environment == 'production'"
+  attribute_condition = "assertion.repository_owner_id == '253351567' && assertion.repository_id == '1287418355' && assertion.repository == '${var.github_repository}' && assertion.ref == 'refs/heads/main' && assertion.environment == 'production'"
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
   }
@@ -128,7 +190,7 @@ resource "google_iam_workload_identity_pool_provider" "github" {
 resource "google_service_account_iam_member" "github_identity" {
   service_account_id = google_service_account.deploy.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository_id/1287418355"
 }
 
 resource "google_cloud_run_v2_job" "agent" {

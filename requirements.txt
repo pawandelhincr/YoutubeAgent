@@ -1,13 +1,12 @@
 pytrends==4.9.2
 edge-tts>=7,<8
 pyttsx3>=2.98,<3
-moviepy==2.2.1
-Pillow>=10,<12
+Pillow>=13.0.0,<14
 google-api-python-client>=2.100,<3
 google-auth-oauthlib>=1.1,<2
 google-auth-httplib2>=0.2,<1
 python-dotenv>=1,<2
 requests>=2.32,<3
 numpy>=1.24,<3
-imageio-ffmpeg>=0.5,<1
+imageio-ffmpeg>=0.6,<1
 google-cloud-storage>=2.19,<4
