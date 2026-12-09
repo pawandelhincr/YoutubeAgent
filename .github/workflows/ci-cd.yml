@@ -1,9 +1,11 @@
-name: Agent CI and Cloud Run deployment
+name: Agent CI, security and Cloud Run deployment
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, feature/production-cloud-run]
   workflow_dispatch:
+  schedule:
+    - cron: '30 2 * * *'
 permissions:
   contents: read
 jobs:
@@ -17,8 +19,6 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m compileall -q *.py tests
       - run: python -m unittest discover -s tests -v
-      - run: docker build -t youtube-agent:test .
-      - run: docker run --rm youtube-agent:test --help
   terraform:
     runs-on: ubuntu-latest
     steps:
@@ -28,22 +28,148 @@ jobs:
           terraform_version: '1.9.8'
       - run: terraform -chdir=terraform init -backend=false
       - run: terraform -chdir=terraform validate
+  python-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install bandit pip-audit
+      - name: Bandit source scan (high severity)
+        run: bandit -r . -x ./tests,./.git -lll -f json -o bandit.json
+      - name: Dependency audit (all known vulnerabilities)
+        if: success() || failure()
+        run: pip-audit -r requirements.txt -f json -o pip-audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: python-security
+          path: |
+            bandit.json
+            pip-audit.json
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks history scan
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP:/reports" ghcr.io/gitleaks/gitleaks:v8.24.3 git /repo --redact=100 --report-format json --report-path /reports/gitleaks.json --exit-code 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: secret-scan
+          path: ${{ runner.temp }}/gitleaks.json
+  iac-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install checkov
+      - name: Checkov (fail on any failed check)
+        run: checkov -d terraform --framework terraform -o cli -o json --output-file-path console,checkov.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terraform-security
+          path: checkov.json
+  codeql:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: python
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v3
+        with:
+          output: codeql-results
+          upload: always
+      - name: Fail on high or critical security findings
+        if: success()
+        run: python scripts/check_codeql.py codeql-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: codeql-security
+          path: codeql-results
+  container-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and smoke test
+        run: |
+          docker build -t youtube-agent:ci .
+          docker run --rm youtube-agent:ci --help
+      - name: Trivy report (all severities)
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          image-ref: youtube-agent:ci
+          format: json
+          output: trivy.json
+          exit-code: '0'
+      - name: Trivy gate
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          image-ref: youtube-agent:ci
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: '1'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: container-security
+          path: trivy.json
+      - name: Preserve scanned image for deployment
+        if: github.event_name != 'schedule' && github.ref == 'refs/heads/main'
+        run: docker save youtube-agent:ci | gzip > image.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'schedule' && github.ref == 'refs/heads/main'
+        with:
+          name: scanned-image
+          path: image.tar.gz
+          retention-days: 1
+  security-gate:
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [test, terraform, python-security, secrets, iac-security, codeql, container-security]
+    steps:
+      - name: Require every check to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python -c 'import json,os,sys; r=json.loads(os.environ["RESULTS"]); failed=[k for k,v in r.items() if v["result"]!="success"]; print("Failed or skipped:",failed); sys.exit(bool(failed))'
   deploy:
-    if: github.ref == 'refs/heads/main' && vars.GCP_PROJECT_ID != ''
-    needs: [test, terraform]
+    if: github.event_name != 'schedule' && github.ref == 'refs/heads/main' && vars.GCP_PROJECT_ID != ''
+    needs: security-gate
     runs-on: ubuntu-latest
     environment: production
+    concurrency:
+      group: youtube-agent-production
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: scanned-image
+      - run: gunzip -c image.tar.gz | docker load
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Build and deploy immutable image
+      - name: Push scanned image and deploy by digest
         env:
           PROJECT: ${{ vars.GCP_PROJECT_ID }}
           REGION: ${{ vars.GCP_REGION }}
@@ -51,6 +177,7 @@ jobs:
           set -eu
           IMAGE="$REGION-docker.pkg.dev/$PROJECT/agents/youtube-agent:$GITHUB_SHA"
           gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
-          docker build -t "$IMAGE" .
+          docker tag youtube-agent:ci "$IMAGE"
           docker push "$IMAGE"
-          gcloud run jobs update youtube-agent --project "$PROJECT" --region "$REGION" --image "$IMAGE"
+          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          gcloud run jobs update youtube-agent --project "$PROJECT" --region "$REGION" --image "$DIGEST"
