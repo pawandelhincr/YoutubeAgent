@@ -1,51 +1,7 @@
-# GCP infrastructure (Terraform)
-
-Use an existing billing-enabled GCP project. Install Terraform >=1.6, gcloud and Docker. The bootstrap operator needs permission to enable APIs, create resources, assign IAM and act as the scheduler/runtime identities. Enable serviceusage.googleapis.com before Terraform if needed. Never put tokens in tfvars or Terraform state.
-
-## Bootstrap
-From repository root:
-
-    gcloud auth login
-    gcloud auth application-default login
-    cd terraform
-    cp terraform.tfvars.example terraform.tfvars
-    # Edit project_id; leave agent_image unset
-    terraform init
-    terraform fmt -recursive
-    terraform validate
-    terraform plan -out=bootstrap.tfplan
-    terraform apply bootstrap.tfplan
-
-The first apply creates APIs, identities, bucket, registry, empty secret containers and GitHub federation. It intentionally does not create a job until a real image exists.
-
-## Build image and create job
-From repository root (replace PROJECT_ID):
-
-    PROJECT_ID=YOUR-GCP-PROJECT-ID
-    REGION=asia-south1
-    IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/agents/youtube-agent:bootstrap"
-    gcloud auth configure-docker "$REGION-docker.pkg.dev"
-    docker buildx build --platform linux/amd64 -t "$IMAGE" --push .
-    cd terraform
-    # Set agent_image to the exact IMAGE in terraform.tfvars
-    terraform plan -out=job.tfplan
-    terraform apply job.tfplan
-    gcloud run jobs execute youtube-agent --project "$PROJECT_ID" --region "$REGION" --wait
-
-Uploads off, scheduler paused. Check Cloud Logging. Cloud Run storage is ephemeral. No API keys are required for the dry/no-upload test. The agent requires live verified trend data; unofficial trends or TTS may fail.
-
-## Secrets and enable publishing
-Generate YouTube OAuth token locally following deploy/README.md. Store secret values outside Terraform:
-
-    gcloud secrets versions add youtube-oauth-token --project "$PROJECT_ID" --data-file=/secure/path/token.json
-    gcloud secrets versions add facebook-page-token --project "$PROJECT_ID" --data-file=/secure/path/facebook-token.txt
-
-Enable flags only after valid secrets exist. Supply Facebook Page ID and supported API version. YouTube defaults private. Facebook enabled means real public Page publish requests. Apply again; manually execute and inspect channels before setting scheduler_enabled=true. Default schedule 19:00 IST daily; change as desired. No automatic retries. Do not delete pending ledger records without reconciling against the destination platform.
-
-## GitHub Actions
-Run terraform output -json github_actions_variables. Copy four values to Settings > Secrets and variables > Actions > Variables. Create GitHub environment production; restrict deployment to main and configure approval if supported. Federation condition requires exact repository, main ref and production environment. No downloaded service-account key. CI updates only the existing job's image. Terraform deliberately ignores image drift after creation, so it does not roll back CI deployments.
-
-## State and operations
-Local state for initial bootstrap; keep it backed up and private, or migrate to a separately provisioned restricted GCS backend before team usage. Never commit .tfvars or state. Secret payloads are not managed in Terraform. Job deletion protection and non-empty ledger bucket protection intentionally prevent accidental destruction. Review plans before apply. No budget limit is created. Monitor billing. Provider version lock file should be committed after terraform init.
-
-Security remediation: Registry uses regional Cloud KMS CMEK with 90-day rotation; KMS key destruction is protected. Ledger access logs go to a separate private bucket with 90-day lifecycle. The log destination itself is not configured to log to itself (avoid recursive access logs); any residual policy finding must be reviewed rather than bypassed. GitHub trust is restricted to immutable owner ID 253351567 and repository ID 1287418355 as well as main/production. Changing repository requires updating these IDs. KMS and log storage incur additional charges. Existing registry encryption cannot be changed in place; review any replacement plan before applying.
+# GKE infrastructure
+DEV and PRD must use distinct billing-enabled GCP projects: resource names and IAM are intentionally isolated by project. Do not apply old Cloud Run state to these roots. Each root has independent local state; migrate to separate protected GCS backends before team use. No cloud resources are created by CI.
+1. Enable serviceusage API, authenticate ADC, then cd terraform/environments/dev, copy terraform.tfvars.example to terraform.tfvars, enter DEV project ID, terraform init, validate, plan, apply after review.
+2. Repeat independently for PRD only after DEV validation. DEV zonal 1–2 nodes; PRD regional 1–2 nodes per zone (3–6 total). Both private nodes, NAT, DNS-only control plane with IAM authentication. Check provider schema and regional availability before apply.
+3. Use terraform output -json github_actions_variables and configure the corresponding GitHub environment dev or prd. Set repository variable GKE_DEPLOY_ENABLED=true only after infrastructure and bootstrap complete. Configure mandatory PRD environment reviewers and main-only deployment; PRD CRQ syntax is checked but ServiceNow approval is not integrated.
+4. See deploy/README.md for admin bootstrap, test and publishing. Cloud Run Terraform removed from active configuration; no existing resources are deleted automatically. If previously applied, use old state and reviewed migration plan to retire Cloud Run separately.
+5. Security checks remain mandatory; new GKE checks may fail and must be remediated. Access-log bucket is not self-logging. Storage data audit logging is enabled. KMS, NAT, node uptime and log costs apply.

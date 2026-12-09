@@ -204,6 +204,6 @@ Available voices: `edge-tts --list-voices`
 
 Google Trends data publicly available hai. YouTube upload ke liye aap apne channel ke Terms follow karein. Automated content ke liye YouTube policies padh lena useful hai.
 
-## Cloud Run production deployment
 
-See [deployment guide](deploy/README.md). Uploads now default OFF, YouTube defaults private. The original full-run commands require explicit AUTO_UPLOAD=true. --no-upload blocks both platforms. --facebook-only explicitly requests a live Facebook Page Reel. Never commit credentials.
+## GKE deployment
+See terraform/README.md and deploy/README.md. DEV and PRD are separate GCP projects. Both CronJobs initially suspended, uploads disabled.

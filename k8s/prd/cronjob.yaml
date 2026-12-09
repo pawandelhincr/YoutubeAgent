@@ -1,0 +1,76 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: youtube-agent
+  namespace: prd
+spec:
+  schedule: "0 19 * * *"
+  timeZone: Asia/Kolkata
+  suspend: true
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app: youtube-agent
+        spec:
+          serviceAccountName: youtube-agent
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: agent
+              image: IMAGE_DIGEST
+              args: ["--no-upload"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              env:
+                - name: AUTO_UPLOAD
+                  value: "false"
+                - name: FACEBOOK_AUTO_UPLOAD
+                  value: "false"
+                - name: ALLOW_INTERACTIVE_OAUTH
+                  value: "false"
+                - name: REQUIRE_DURABLE_LEDGER
+                  value: "true"
+                - name: UPLOAD_LEDGER_BUCKET
+                  value: LEDGER_BUCKET
+                - name: HOME
+                  value: /tmp
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 1Gi
+                  ephemeral-storage: 1Gi
+                limits:
+                  cpu: "2"
+                  memory: 2Gi
+                  ephemeral-storage: 4Gi
+              volumeMounts:
+                - name: output
+                  mountPath: /app/output
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: output
+              emptyDir:
+                sizeLimit: 3Gi
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi

@@ -1,9 +1,0 @@
-project_id = "YOUR-GCP-PROJECT-ID"
-region = "asia-south1"
-# First apply: leave agent_image null. Then build/push image and set:
-# agent_image = "asia-south1-docker.pkg.dev/YOUR-GCP-PROJECT-ID/agents/youtube-agent:bootstrap"
-enable_youtube_upload = false
-enable_facebook_upload = false
-scheduler_enabled = false
-schedule = "0 19 * * *"
-time_zone = "Asia/Kolkata"

@@ -24,7 +24,7 @@ def publish_once(platform, topic, publish):
             blob.reload()
             blob.upload_from_string(json.dumps({"status": "complete", "result": value}), content_type="application/json", if_generation_match=blob.generation)
     else:
-        if os.getenv("CLOUD_RUN_JOB"):
+        if os.getenv("CLOUD_RUN_JOB") or os.getenv("REQUIRE_DURABLE_LEDGER") == "true":
             raise RuntimeError("Cloud upload requires UPLOAD_LEDGER_BUCKET")
         directory = Path(os.getenv("OUTPUT_DIR", "output")) / "claims"
         directory.mkdir(parents=True, exist_ok=True)
