@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime, timezone
 
@@ -20,6 +21,7 @@ from script_generator import generate_script
 from trends_fetcher import pick_best_job_trend
 from video_creator import create_short_video
 from youtube_uploader import upload_short
+from facebook_uploader import upload_reel
 
 
 def run(
@@ -27,6 +29,7 @@ def run(
     dry_run: bool = False,
     no_upload: bool = False,
     privacy: str = "public",
+    facebook_only: bool = False,
 ) -> dict:
     print("=" * 60)
     print("USA Job Trends Shorts Agent")
@@ -78,16 +81,29 @@ def run(
         "title": script.title,
     }
 
-    should_upload = AUTO_UPLOAD and not no_upload
+    should_upload = AUTO_UPLOAD and not no_upload and not facebook_only
+    errors = []
     if should_upload:
         print("\n[4/4] YouTube par upload ho raha hai...")
-        url = upload_short(video_path, script, privacy_status=privacy)
-        print(f"  Uploaded: {url}")
-        result["status"] = "uploaded"
-        result["youtube_url"] = url
+        try:
+            url = upload_short(video_path, script, privacy_status=privacy)
+            print(f"  Uploaded: {url}")
+            result["status"] = "uploaded"
+            result["youtube_url"] = url
+        except Exception:
+            errors.append("YouTube upload failed; check channel before retrying.")
     else:
         print("\n[4/4] Upload skip (AUTO_UPLOAD=false ya --no-upload).")
 
+    if not no_upload and (facebook_only or os.getenv("FACEBOOK_AUTO_UPLOAD", "false").lower() in {"1", "true", "yes"}):
+        try:
+            result["facebook"] = upload_reel(video_path, script)
+            print(f"  Facebook publish requested: {result['facebook']['video_id']}")
+        except Exception as exc:
+            errors.append(f"Facebook upload failed ({type(exc).__name__}); check Page before retrying.")
+    if errors:
+        result["errors"] = errors
+        result["status"] = "upload_error"
     print("\nDone!")
     return result
 
@@ -102,11 +118,14 @@ def main() -> None:
         default="public",
         help="YouTube privacy setting",
     )
+    parser.add_argument("--facebook-only", action="store_true", help="Publish to Facebook only")
     args = parser.parse_args()
 
     try:
-        result = run(dry_run=args.dry_run, no_upload=args.no_upload, privacy=args.privacy)
+        result = run(dry_run=args.dry_run, no_upload=args.no_upload, privacy=args.privacy, facebook_only=args.facebook_only)
         print(json.dumps(result, indent=2, ensure_ascii=False))
+        if result.get("errors"):
+            sys.exit(2)
     except FileNotFoundError as exc:
         print(f"\nSetup error: {exc}", file=sys.stderr)
         sys.exit(1)
